@@ -55,7 +55,8 @@ def main() -> None:
             "(HuggingFace kullanıyorsan HF_TOKEN da olur)."
         )
 
-    recursion_limit = int(os.getenv("RECURSION_LIMIT", "50"))
+    # 25 = ReAct projesindeki MAX_STEPS=12 ile denk yürütme bütçesi (bkz. agent.py).
+    recursion_limit = int(os.getenv("RECURSION_LIMIT", "25"))
     agent = PlanExecuteAgent(recursion_limit=recursion_limit, verbose=True)
 
     tasks = [" ".join(sys.argv[1:])] if len(sys.argv) > 1 else SAMPLE_TASKS

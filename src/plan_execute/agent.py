@@ -340,9 +340,12 @@ class PlanExecuteAgent:
     def __init__(
         self,
         model: str | None = None,
-        recursion_limit: int = 50,
+        recursion_limit: int = 25,
         verbose: bool = True,
     ) -> None:
+        # recursion_limit=25 → 1 planner + 12 executor + 12 replanner süper-adımı;
+        # yani ReAct projesindeki max_steps=12 ile AYNI yürütme bütçesi. Eskiden 50
+        # idi ve plan-execute'a iki kat adım hakkı tanıyordu (kıyası bozan confound).
         # model parametresi ReAct arayüzüyle simetri için kabul edilir; LLM
         # fabrikası (config.get_llm) modelini env üzerinden (HF_MODEL) seçer.
         self.recursion_limit = recursion_limit

@@ -7,7 +7,7 @@ from functools import lru_cache
 from langgraph.prebuilt import create_react_agent
 
 from plan_execute.config import get_llm, structured_output_kwargs
-from plan_execute.prompts import PLANNER_PROMPT, REPLANNER_PROMPT
+from plan_execute.prompts import EXECUTOR_PROMPT, PLANNER_PROMPT, REPLANNER_PROMPT
 from plan_execute.schemas import Act, PlannerDecision, Response
 from plan_execute.state import PlanExecute
 from plan_execute.tools import get_tools
@@ -19,8 +19,13 @@ from plan_execute.tools import get_tools
 
 @lru_cache(maxsize=1)
 def _get_executor_agent():
-    """Adımları yürüten ReAct alt-ajanı (create_react_agent)."""
-    return create_react_agent(get_llm(), get_tools())
+    """Adımları yürüten ReAct alt-ajanı (create_react_agent).
+
+    Sistem prompt'u ORTAK POLİTİKA'dır: alan/dil/kapsam/grafik kuralları burada da
+    geçerli olmalı, yoksa araç çağıran katman ReAct projesindekiyle aynı talimatla
+    çalışmaz ve kıyas mimari dışı bir değişkenle kirlenir.
+    """
+    return create_react_agent(get_llm(), get_tools(), prompt=EXECUTOR_PROMPT)
 
 
 # Structured output VARSAYILAN (json_schema) yöntemle yapılır. Neden:

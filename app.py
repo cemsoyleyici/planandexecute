@@ -184,7 +184,8 @@ log.info("Oturum log'ları: %s  (her sohbet kendi <thread_id>.log dosyasına yaz
 # oluşturulur (token yalnızca çalıştırma anında gerekir). _memory turlar arası
 # belleği thread_id'ye göre saklar.
 agent = PlanExecuteAgent(
-    recursion_limit=int(os.getenv("RECURSION_LIMIT", "50")),
+    # 25 = ReAct projesindeki MAX_STEPS=12 ile denk yürütme bütçesi (bkz. agent.py).
+    recursion_limit=int(os.getenv("RECURSION_LIMIT", "25")),
     verbose=False,
 )
 

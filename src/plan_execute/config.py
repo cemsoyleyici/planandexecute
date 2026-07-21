@@ -36,7 +36,9 @@ class Settings:
             "ANTHROPIC_API_KEY", "GROQ_API_KEY",
         )
     )
-    temperature: float = field(default_factory=lambda: float(os.getenv("TEMPERATURE", "0.1")))
+    # ReAct projesiyle AYNI varsayılan (0.0) — kıyasta örnekleme rastgeleliği tek
+    # değişken (mimari) dışında bir fark yaratmasın diye ikisi de deterministik.
+    temperature: float = field(default_factory=lambda: float(os.getenv("TEMPERATURE", "0.0")))
     max_tokens: int = field(default_factory=lambda: int(os.getenv("MAX_TOKENS", "4096")))
     # Tek bir LLM çağrısı için istek zaman aşımı (sn) + yeniden deneme. Sağlayıcı
     # bir bağlantıyı askıya alırsa çağrı SONSUZA KADAR beklemesin diye şart:
