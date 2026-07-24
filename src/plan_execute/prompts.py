@@ -23,10 +23,11 @@ SHARED_POLICY = """ORTAK POLİTİKA
 - Kapsam dışı istekler (emir/işlem verme, alım-satım yapma, kişisel yatırım tavsiyesi),
   selamlaşma/sohbet ve gerçekten muğlak olup netleştirme gereken sorular için araç
   KULLANMA; kısa ve doğrudan yanıt ver.
-- GRAFİK KURALI: Kullanıcı grafik/çizim/görselleştirme istiyorsa ilgili aracı MUTLAKA
-  çalıştır — hisse fiyat/gelir grafiği için plot_chart, elindeki sayısal veriyi çizmek
-  için visualize_data. Grafik ASLA metinle, ASCII'yle veya Python koduyla anlatılmaz;
-  araç çalıştırılır ve PNG üretilir.
+- GRAFİK KURALI: Kullanıcı grafik/çizim/görselleştirme istiyorsa araç zincirini MUTLAKA
+  çalıştır — önce load_stock_data ile veriyi yükle, agregasyon/filtre gerekiyorsa run_sql
+  ile işle, sonra render_chart ile ChartSpec'ten grafiği üret; mevcut grafiği değiştirmek
+  için revise_chart kullan. Grafik ASLA metinle, ASCII'yle veya kodla anlatılmaz; araç
+  çalıştırılır ve interaktif HTML üretilir (bir artifact_id döner).
 - Kullanıcının istemediği analizi/grafiği kendiliğinden ekleme; sorulan neyse onu yap.
 - Emin değilsen araç kullanıp doğrula."""
 
@@ -42,9 +43,10 @@ COMPLETION_RULE = """CEVAP VE YETERLİLİK KURALLARI
   kullanmadan bırakma. Cevabı gerektiği kadar uzun ve yapılandırılmış yaz.
 - Elinde OLMAYAN veriyi cevaba ekleme; eksik bir şey varsa ilgili aracı çalıştır,
   çalıştıramıyorsan bilmediğini açıkça söyle. Dolgu cümlesiyle uzatma.
-- İstenen bir grafik varsa ve henüz bir .png dosya yolu üretilmediyse görev BİTMEMİŞTİR.
+- İstenen bir grafik varsa ve henüz render_chart bir artifact_id (HTML) üretmediyse görev
+  BİTMEMİŞTİR.
 - Cevabında asla "(grafik burada gösterilecektir)" gibi yer tutucu, ASCII grafik ya da
-  matplotlib kodu yazma; grafik üretildiyse aracın döndürdüğü dosya yolunu aynen ver."""
+  çizim kodu yazma; grafik üretildiyse aracın döndürdüğü artifact_id/HTML yolunu aynen ver."""
 
 
 def _escape_braces(text: str) -> str:

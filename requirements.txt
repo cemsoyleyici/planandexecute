@@ -10,8 +10,16 @@ python-dotenv>=1.0.0
 
 # --- Ortak finans araçları (react_scratch ile birebir aynı tools.py) ---
 yfinance>=0.2.40         # borsa araçları
-matplotlib>=3.8.0        # visualize_data / plot_chart
 requests>=2.31.0         # web_search (Tavily REST)
+
+# --- Görselleştirme katmanı (viz/): DuckDB + config'le seçilen HTML render ---
+# matplotlib kaldırıldı (eski plot_chart/visualize_data silindi). Kaleido/Chrome YOK.
+duckdb>=1.4,<1.5         # run_sql (read-only, LTS hattı)
+pandas>=2.0              # viz DataFrame katmanı
+pydantic>=2             # ChartSpec discriminated union
+plotly>=6.1.1           # PlotlyRenderer (fig.to_html)
+altair>=5               # AltairRenderer (chart.to_html)
+scipy>=1.11             # run_stats: çıkarımsal istatistik (p-değeri, testler)
 
 # --- Eval koşucusu (test/test.py) ve skorlayıcı (test/score.py) ---
 datasets>=2.19.0         # HuggingFace dataset yükleme

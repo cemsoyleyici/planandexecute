@@ -12,7 +12,7 @@
     :root { color-scheme: light dark; --bg:#0f1117; --panel:#171a23; --user:#3b5bdb; --agent:#242938; --muted:#8b93a7; --text:#e7e9ee; --line:#2a2f3d; --accent:#7c6cf0; }
     * { box-sizing: border-box; }
     body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
-    #root { max-width: 860px; margin: 0 auto; height: 100vh; display:flex; flex-direction:column; }
+    #root { max-width: 1200px; margin: 0 auto; height: 100vh; display:flex; flex-direction:column; }
     header { padding: 14px 18px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:12px; }
     header h1 { font-size:16px; margin:0; font-weight:600; }
     header .thread { font-size:12px; color:var(--muted); font-family: ui-monospace, monospace; }
@@ -29,9 +29,11 @@
     .step { font-size:12.5px; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; white-space:pre-wrap; word-break:break-word; }
     .step .lbl { color:var(--accent); font-weight:600; }
     .step .obs { color:var(--muted); }
+    .answer { white-space: pre-wrap; }
     .charts { margin-top:10px; display:flex; flex-direction:column; gap:8px; }
-    .charts img { width:100%; border:1px solid var(--line); border-radius:8px; background:#fff; display:block; cursor:zoom-in; }
-    .charts .cap { font-size:11.5px; color:var(--muted); margin-top:3px; font-family: ui-monospace, monospace; }
+    .answer iframe, .charts iframe { width:740px; max-width:100%; height:460px; border:1px solid var(--line); border-radius:8px; background:#fff; display:block; margin:10px 0 4px; }
+    .cap, .charts .cap { font-size:11.5px; color:var(--muted); margin-top:3px; margin-bottom:6px; font-family: ui-monospace, monospace; }
+    .cap a, .charts .cap a { color:var(--accent); text-decoration:none; }
     .empty { color:var(--muted); text-align:center; margin-top:40px; font-size:14px; }
     form { display:flex; gap:10px; padding:14px 18px; border-top:1px solid var(--line); }
     textarea { flex:1; resize:none; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:10px 12px; font:inherit; font-size:14px; max-height:140px; }
@@ -64,30 +66,61 @@
       );
     }
 
-    // Grafik araçlarının ürettiği PNG'ler (/charts/... URL'leri).
-    // Sunucu yalnızca diskte GERÇEKTEN var olan dosyaları gönderir.
-    function Charts({ urls }) {
+    // render_chart interaktif HTML grafiğini gömer (PNG değil); yeni sekmede tam ekran.
+    function ChartFrame({ url }) {
       return (
-        <div className="charts">
-          {urls.map(u => (
-            <div key={u}>
-              <a href={u} target="_blank" rel="noreferrer">
-                <img src={u} alt="ajanın ürettiği grafik" loading="lazy" />
-              </a>
-              <div className="cap">{u.split("/").pop()}</div>
-            </div>
-          ))}
+        <div>
+          <iframe src={url} title="ajanın ürettiği grafik" loading="lazy"></iframe>
+          <div className="cap">
+            <a href={url} target="_blank" rel="noreferrer">{url.split("/").pop()} ↗</a>
+          </div>
         </div>
       );
     }
 
-    // Ajanın bir cevabı: metin + grafikler + metrikler + açılabilir trace
+    // Dosya adının son parçası = artifact_id (altair_line_<id>.html → <id>).
+    function chartArtifactId(url) {
+      const base = url.split("/").pop().replace(/\.html?$/i, "");
+      const parts = base.split("_");
+      return parts[parts.length - 1];
+    }
+
+    // Grafikleri cevabın SONUNA yığmak yerine, ajanın metinde geçirdiği artifact_id'nin
+    // olduğu yere (ilgili bölümün altına) gömer. Metinde geçmeyenler sona eklenir.
+    function AnswerWithCharts({ answer, urls }) {
+      const text = answer ?? "(cevap üretilemedi)";
+      if (!urls || urls.length === 0) return <div className="answer">{text}</div>;
+      const items = urls.map(u => ({ url: u, id: chartArtifactId(u) })).filter(it => it.id);
+      if (items.length === 0)
+        return <div className="answer">{text}<div className="charts">{urls.map(u => <ChartFrame key={u} url={u} />)}</div></div>;
+      const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp("(" + items.map(it => esc(it.id)).join("|") + ")");
+      const used = new Set();
+      const nodes = String(text).split(re).map((seg, i) => {
+        const hit = items.find(it => it.id === seg);
+        if (hit) {
+          if (used.has(hit.url)) return null;   // aynı id ikinci kez geçerse atla
+          used.add(hit.url);
+          return <ChartFrame key={"c" + i} url={hit.url} />;
+        }
+        return <span key={"t" + i}>{seg}</span>;
+      });
+      const leftover = items.filter(it => !used.has(it.url));
+      return (
+        <div className="answer">
+          {nodes}
+          {leftover.length > 0 &&
+            <div className="charts">{leftover.map(it => <ChartFrame key={it.url} url={it.url} />)}</div>}
+        </div>
+      );
+    }
+
+    // Ajanın bir cevabı: metin (grafikler bölüm-içi gömülü) + metrikler + açılabilir trace
     function AgentMessage({ m }) {
       const [open, setOpen] = useState(false);
       return (
         <div className="msg agent">
-          <div>{m.answer ?? "(cevap üretilemedi)"}</div>
-          {m.images && m.images.length > 0 && <Charts urls={m.images} />}
+          <AnswerWithCharts answer={m.answer} urls={m.images} />
           <div className="metrics">
             <span>{m.success ? "✅ başarılı" : "⚠️ cevap yok"}</span>
             <span>adım <b>{m.steps}</b></span>

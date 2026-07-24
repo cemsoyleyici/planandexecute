@@ -147,19 +147,19 @@ from plan_execute.tools import CHARTS_DIR  # noqa: E402
 
 app = FastAPI(title="Plan-Execute Ajan — Sohbet")
 
-# Grafik araçları (plot_chart / visualize_data) PNG'yi diske yazıp yalnızca YOLUNU
-# döner. Tarayıcı diskten okuyamaz; bu yüzden charts dizinini statik olarak sunuyoruz
-# ve /api/chat cevabında dosya yolları -> /charts/<dosya> URL'lerine çevriliyor.
+# render_chart interaktif HTML'i diske yazıp yalnızca YOLUNU döner. Tarayıcı diskten
+# okuyamaz; bu yüzden charts dizinini statik olarak sunuyoruz ve /api/chat cevabında
+# dosya yolları -> /charts/<dosya> URL'lerine çevriliyor (UI bunları iframe'ler).
 os.makedirs(CHARTS_DIR, exist_ok=True)
 app.mount("/charts", StaticFiles(directory=CHARTS_DIR), name="charts")
 
-_PNG_RE = re.compile(r"[\w.\-]+\.png", re.IGNORECASE)
+_CHART_RE = re.compile(r"[\w.\-]+\.html", re.IGNORECASE)
 
 
 def _collect_charts(rr) -> list[str]:
     """Koşuda üretilen grafiklerin URL'lerini (sırayla, tekrarsız) toplar.
 
-    Araç çıktılarını ve nihai cevabı .png adı için tarar; SADECE basename kullanılır
+    Araç çıktılarını ve nihai cevabı .html adı için tarar; SADECE basename kullanılır
     ve CHARTS_DIR içinde gerçekten var mı diye bakılır — yani ne yol taşması olur ne
     de modelin uydurduğu bir dosya adı URL'ye dönüşür.
     """
@@ -167,7 +167,7 @@ def _collect_charts(rr) -> list[str]:
     texts = [str(ev.get("output") or "") for ev in rr.events if ev.get("kind") == "tool"]
     texts.append(str(rr.answer or ""))
     for text in texts:
-        for name in _PNG_RE.findall(text):
+        for name in _CHART_RE.findall(text):
             url = f"/charts/{name}"
             if url not in urls and os.path.isfile(os.path.join(CHARTS_DIR, name)):
                 urls.append(url)
@@ -291,9 +291,16 @@ def chat(body: ChatIn) -> dict:
 
 @app.post("/api/reset")
 def reset(body: ResetIn) -> dict:
-    """Bir thread'in kısa süreli belleğini siler ('Temizle' butonu)."""
+    """Bir thread'in kısa süreli belleğini siler ('Temizle' butonu). Ayrıca DuckDB
+    tablo deposunu ve grafik artifact'larını temizler ki turlar arası bayat tablo
+    (aapl_1y_1d vb.) birikip run_sql'de ad çakışmasına yol açmasın."""
+    from plan_execute.viz import REGISTRY, STORE
+
     removed = agent.reset_memory(body.thread_id) if body.thread_id else False
-    log.info("🗑 bellek sıfırlandı [%s] → %s", body.thread_id or "-", removed)
+    REGISTRY.clear()
+    STORE.clear()
+    log.info("🗑 bellek sıfırlandı [%s] → %s (DuckDB+artifact temizlendi)",
+             body.thread_id or "-", removed)
     _session_logger(body.thread_id).info(
         "🗑 BELLEK SIFIRLANDI (silinecek geçmiş var mıydı: %s)", removed)
     return {"ok": True, "removed": removed}

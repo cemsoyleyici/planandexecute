@@ -73,6 +73,11 @@ def plan_step(state: PlanExecute) -> dict:
 # TAŞIMAK, veriyi tekrar etmek değil — araç gerekirse yeniden çağrılabilir.
 _PAST_RESULT_LIMIT = 800
 
+# Executor alt-ajanının tek bir plan adımı için süper-adım (agent+tool turu) bütçesi.
+# Bir adımın araç zinciri + araç hatasında ~2 self-repair denemesine yeter; kalıcı
+# şema/semantik hatada sonsuz döngü yerine bu sınırda durur (retry limiti ≈ 2).
+_EXECUTOR_RECURSION_LIMIT = 10
+
 
 def execute_step(state: PlanExecute) -> dict:
     """Plandaki ilk adımı ReAct alt-ajanıyla yürütür.
@@ -116,8 +121,13 @@ def execute_step(state: PlanExecute) -> dict:
         "yapmaya çalışma. Bu adım bitince dur; sırayı replanner belirleyecek.",
     ]
 
+    # Self-repair sınırı: render_chart/run_sql semantik ya da şema hatası döndürünce
+    # alt-ajan gözlemi görüp aracı düzeltip yeniden çağırır. Sonsuz düzeltme döngüsünü
+    # önlemek için alt-ajanın süper-adım bütçesini sınırlıyoruz — bir plan adımının
+    # araç zinciri (ör. load→sql→render) + ~2 retry'a yeter, fazlasına dur der.
     agent_response = _get_executor_agent().invoke(
-        {"messages": [("user", "\n".join(parts))]}
+        {"messages": [("user", "\n".join(parts))]},
+        config={"recursion_limit": _EXECUTOR_RECURSION_LIMIT},
     )
     result = agent_response["messages"][-1].content
     return {"past_steps": [(task, result)]}

@@ -21,6 +21,23 @@ def _first(*names: str) -> str | None:
     return None
 
 
+def _parse_temperature() -> float | None:
+    """TEMPERATURE env → float ya da None (parametreyi HİÇ gönderme).
+
+    Bazı modeller (gpt-5 / o-serisi reasoning) yalnızca varsayılan temperature'ı
+    kabul eder ve 0.0 gönderilince 400 döner. TEMPERATURE=default (ya da none/model)
+    verilirse temperature parametresi isteğe eklenmez → model kendi varsayılanını
+    kullanır. Boş/sayı → o sayı (varsayılan 0.0; gemma vb. için deterministik kıyas).
+    """
+    raw = (os.getenv("TEMPERATURE") or "").strip().lower()
+    if raw in ("default", "none", "model", "unset"):
+        return None
+    try:
+        return float(raw) if raw else 0.0
+    except ValueError:
+        return 0.0
+
+
 @dataclass(frozen=True)
 class Settings:
     # provider: "openai" → OpenAI-uyumlu (base_url sağlayıcıyı seçer). Diğerleri
@@ -38,7 +55,8 @@ class Settings:
     )
     # ReAct projesiyle AYNI varsayılan (0.0) — kıyasta örnekleme rastgeleliği tek
     # değişken (mimari) dışında bir fark yaratmasın diye ikisi de deterministik.
-    temperature: float = field(default_factory=lambda: float(os.getenv("TEMPERATURE", "0.0")))
+    # None = temperature parametresini gönderme (gpt-5/o-serisi için; bkz. _parse_temperature).
+    temperature: float | None = field(default_factory=_parse_temperature)
     max_tokens: int = field(default_factory=lambda: int(os.getenv("MAX_TOKENS", "4096")))
     # Tek bir LLM çağrısı için istek zaman aşımı (sn) + yeniden deneme. Sağlayıcı
     # bir bağlantıyı askıya alırsa çağrı SONSUZA KADAR beklemesin diye şart:
@@ -48,6 +66,9 @@ class Settings:
     max_retries: int = field(default_factory=lambda: int(os.getenv("LLM_MAX_RETRIES", "2")))
     # structured output yöntemi: boş → LangChain varsayılanı (OpenAI/HF'de json_schema).
     structured_method: str | None = field(default_factory=lambda: (os.getenv("LLM_STRUCTURED_METHOD") or "").strip() or None)
+    # Grafik render motoru: plotly | altair. viz/factory.py aynı RENDER_BACKEND env
+    # değerini okur (tek kaynak); bu alan yalnızca config yüzeyinde görünürlük için.
+    render_backend: str = field(default_factory=lambda: (os.getenv("RENDER_BACKEND") or "altair").strip().lower())
 
 
 settings = Settings()
@@ -88,22 +109,26 @@ def get_llm(**overrides):
             azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT") or settings.base_url,
             api_version=os.getenv("OPENAI_API_VERSION") or os.getenv("AZURE_OPENAI_API_VERSION") or "2024-10-21",
             api_key=settings.api_key,
-            temperature=settings.temperature,
             max_tokens=settings.max_tokens,
             timeout=settings.timeout,
             max_retries=settings.max_retries,
         )
+        # temperature None ise gönderme (gpt-5/o-serisi yalnızca varsayılanı kabul eder).
+        if settings.temperature is not None:
+            aparams["temperature"] = settings.temperature
         aparams.update(overrides)
         return AzureChatOpenAI(**aparams)
 
     params = dict(
         model=settings.model_name,
         api_key=settings.api_key,
-        temperature=settings.temperature,
         max_tokens=settings.max_tokens,
         timeout=settings.timeout,          # tek çağrı zaman aşımı (askıyı önler)
         max_retries=settings.max_retries,  # geçici hatada yeniden dene
     )
+    # temperature None ise gönderme (gpt-5/o-serisi yalnızca varsayılanı kabul eder).
+    if settings.temperature is not None:
+        params["temperature"] = settings.temperature
 
     if settings.provider == "openai":
         from langchain_openai import ChatOpenAI

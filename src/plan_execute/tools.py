@@ -447,135 +447,205 @@ CHARTS_DIR = os.path.join(
 )
 
 
-@finance_tool("plot_chart", "Bir hisse için grafik çizip PNG kaydeder ve yolunu döner. Girdi: 'SEMBOL [DÖNEM] [TÜR]', TÜR: price|revenue (ör. 'AAPL 6mo price').")
-def plot_chart(yf, query):
-    import uuid
-    import matplotlib
-    matplotlib.use("Agg")           # başsız (GUI'siz) çizim
-    import matplotlib.pyplot as plt
+# --- Görselleştirme katmanı (DuckDB analiz + config'le seçilen HTML render) ---
+# Akış: load_stock_data → (gerekirse run_sql) → render_chart → (revise_chart).
+# Veri LLM context'ine GİRMEZ: araçlar df_id + şema + 5 satır preview döndürür,
+# tam veriyi değil. Grafikler interaktif HTML olarak CHARTS_DIR'e yazılır; ChartSpec
+# backend'den (plotly/altair) bağımsızdır. Ağır kod viz/ alt-paketinde; buradaki
+# sarmalayıcılar ince tutulur (viz importları LAZY — paket duckdb olmadan da import
+# edilebilsin, mevcut yfinance/matplotlib deseni gibi).
 
-    # TÜR'ü (price/revenue) konumdan bağımsız yakala: model 'KO revenue' de
-    # yazabilir 'KO 6mo price' de. price/revenue dışındaki token = dönem.
-    tokens = query.strip().split()
-    sym = tokens[0].upper() if tokens else ""
-    kind, period = "price", "6mo"
-    for tok in tokens[1:]:
-        if tok.lower() in ("price", "revenue"):
-            kind = tok.lower()
-        else:
-            period = tok
 
-    t = yf.Ticker(sym)
-    os.makedirs(CHARTS_DIR, exist_ok=True)
-    path = os.path.join(CHARTS_DIR, f"{sym}_{kind}_{period}_{uuid.uuid4().hex[:6]}.png")
+def _describe_df(handle, df):
+    """Bir DataFrame'i LLM'e verilecek metne indir. TAM VERİ DÖNMEZ (context şişmesin) —
+    yalnızca ilk 5 satır önizleme. HANDLE tek kimliktir: hem render_chart'ta df_id, hem
+    de run_sql'de tablo adı (FROM <handle>) olarak AYNEN kullanılır."""
+    from .viz import columns_schema, preview_records
 
-    fig, ax = plt.subplots(figsize=(9, 4.5))
+    cols = ", ".join(f"{c['name']}({c['dtype']})" for c in columns_schema(df))
+    rows = "\n".join(str(r) for r in preview_records(df, 5))
+    return (
+        f"df_id={handle}  (SQL'de tablo adı olarak da AYNEN bunu kullan: FROM {handle})\n"
+        f"shape={df.shape[0]}x{df.shape[1]} · Kolonlar: {cols}\n"
+        f"Önizleme (ilk 5 satır, TAM VERİ DEĞİL):\n{rows}"
+    )
+
+
+def _fmt_validation_error(exc):
+    """pydantic ValidationError'ı kısa, agent'ın düzeltebileceği bir mesaja indir."""
     try:
-        if kind == "revenue":
-            stmt = t.income_stmt
-            if stmt is None or stmt.empty or "Total Revenue" not in stmt.index:
-                return f"'{sym}' için gelir verisi yok."
-            rev = stmt.loc["Total Revenue"].dropna()[::-1]
-            years = [c.strftime("%Y") if hasattr(c, "strftime") else str(c) for c in rev.index]
-            ax.bar(years, rev.values / 1e9)
-            ax.set_ylabel("Hasılat (milyar)")
-            ax.set_title(f"{sym} Yıllık Hasılat")
-        else:
-            hist = t.history(period=period)
-            if hist.empty:
-                return f"'{sym}' için fiyat verisi yok ({period})."
-            ax.plot(hist.index, hist["Close"])
-            ax.set_ylabel("Kapanış")
-            ax.set_title(f"{sym} Fiyat ({period})")
-            ax.grid(True, alpha=0.3)
-        fig.autofmt_xdate()
-        fig.tight_layout()
-        fig.savefig(path, dpi=100)
-    finally:
-        plt.close(fig)
-    return f"Grafik kaydedildi: {path}"
+        parts = [f"{'/'.join(str(x) for x in e['loc'])}: {e['msg']}" for e in exc.errors()]
+    except Exception:
+        return str(exc)
+    return "; ".join(parts[:6])
+
+
+@finance_tool(
+    "load_stock_data",
+    "Bir hissenin geçmiş fiyatlarını DuckDB'ye yükler ve bir df_id verir. Bu df_id "
+    "AYNI ZAMANDA SQL tablo adıdır: run_sql'de 'FROM <df_id>', render_chart'ta 'df_id' "
+    "olarak AYNEN kullan (ör. 'AAPL 1y 1d' → df_id=aapl_1y_1d). Girdi: 'SEMBOL [DÖNEM] "
+    "[ARALIK]' (dönem: 5d,1mo,6mo,1y; aralık: 1d,1wk,1mo). Dönüş: df_id + kolon şeması + "
+    "İLK 5 SATIR önizleme (TAM VERİ değil).",
+)
+def load_stock_data(yf, query):
+    from .viz import REGISTRY
+
+    parts = query.strip().split()
+    sym = parts[0].upper() if parts else ""
+    period = parts[1] if len(parts) > 1 else "1mo"
+    interval = parts[2] if len(parts) > 2 else "1d"
+    hist = yf.Ticker(sym).history(period=period, interval=interval)
+    if hist.empty:
+        return f"'{sym}' için '{period}/{interval}' veri yok."
+    # Date indeksini kolona çevir ki SQL'de sorgulanabilsin. Handle deterministik:
+    # aynı sembol/dönem/aralık yeniden yüklenirse ÜZERİNE yazılır (tahmin edilebilir ad).
+    df = hist.reset_index()
+    handle = REGISTRY.put(df, name=f"{sym} {period} {interval}")
+    return _describe_df(handle, df)
 
 
 @tool(
-    "visualize_data",
-    "VERİLEN ham veriyle grafik (bar/line/pie) çizip PNG kaydeder ve yolunu döner. "
-    "Hisse fiyatı için değil, elindeki sayısal veriyi görselleştirmek için kullan. "
-    "Girdi: JSON nesnesi. Alanlar: 'x' (etiketler listesi), 'y' (sayı listesi), "
-    "'kind' (bar|line|pie, opsiyonel), 'title' (opsiyonel), 'instruction' (opsiyonel; "
-    "tür buradan da çıkarılır). x/y 'data' altında iç içe de olabilir. "
-    "Örn: {\"kind\":\"bar\",\"x\":[\"2019\",\"2020\"],\"y\":[10,12],\"title\":\"Gelir\"}",
+    "run_sql",
+    "Yüklü tablolar üzerinde read-only DuckDB SQL çalıştırır (yalnızca SELECT/WITH). "
+    "Agregasyon/filtre/join gerektiğinde kullan; gerekmiyorsa load_stock_data'nın "
+    "df_id'sini doğrudan render_chart'a ver. FROM ile kullanacağın tablo adları, "
+    "load_stock_data'nın döndürdüğü df_id'lerin AYNISIDIR (ör. FROM aapl_1y_1d). "
+    "BETİMSEL İSTATİSTİK DuckDB'de yapılır — kullanılabilir fonksiyonlar: avg, "
+    "stddev_pop/stddev_samp, var_pop/var_samp, corr(y,x), covar_pop, skewness, kurtosis, "
+    "median, quantile_cont(x,0.5), approx_quantile(x,0.5), regr_slope/regr_intercept/"
+    "regr_r2(y,x), entropy. (yüzdelik için approx_quantile/quantile_cont kullan; "
+    "'approx_percentile' YOKTUR. 'pivot' ayrılmış kelimedir, CTE adı yapma.) p-değeri / "
+    "hipotez testi / normallik / korelasyon anlamlılığı gibi ÇIKARIMSAL istatistik SQL'de "
+    "YAPILAMAZ — bunun için run_stats aracını kullan. "
+    "Girdi: SQL sorgusu. Dönüş: yeni df_id (bu da bir tablo adıdır) + şema + İLK 5 SATIR "
+    "önizleme (TAM VERİ DÖNMEZ; tüm satırları görmek için tekrar sorgu ATMA).",
 )
-def visualize_data(spec):
-    import json
-    import uuid
-    import matplotlib
-    matplotlib.use("Agg")            # başsız (GUI'siz) çizim
-    import matplotlib.pyplot as plt
+def run_sql(query):
+    from .viz import REGISTRY
 
     try:
-        data = json.loads(spec)
-    except Exception:
+        result = REGISTRY.run_sql(query)
+    except Exception as e:
+        return f"HATA: SQL çalıştırılamadı — {e}"
+    if result.empty:
+        return "Sorgu 0 satır döndürdü."
+    handle = REGISTRY.put(result)  # benzersiz handle: q1, q2, ...
+    return _describe_df(handle, result)
+
+
+@tool(
+    "render_chart",
+    "Bir df_id'deki veriyi ChartSpec'ten interaktif HTML grafiğe render eder. "
+    "Girdi: JSON ChartSpec. Zorunlu: chart_type (line|bar|scatter|area|box|histogram|"
+    "heatmap), df_id, x. Opsiyonel: y, title, color, facet, x_scale/y_scale (linear|"
+    "log), histogram'da bins, heatmap'te z. Okunurluk için: x_title/y_title "
+    "(AÇIKLAYICI eksen başlıkları — kolon adı yerine 'Kapanış ($)' gibi), legend_title "
+    "(color verildiğinde), x_zero/y_zero (eksen 0'dan başlasın mı; boş bırak, akıllı "
+    "varsayılan trend grafiklerinde 0'dan başlatmaz). Dönüş: artifact_id + HTML yolu + "
+    "assumptions + warnings (HTML İÇERİĞİ DÖNMEZ). Şema/semantik hata olursa mesaj "
+    "döner — spec'i düzeltip tekrar dene.",
+)
+def render_chart(spec_json):
+    from pydantic import ValidationError
+
+    from .viz import REGISTRY, SpecError, build_artifact, parse_spec
+
+    try:
+        spec = parse_spec(spec_json)
+    except ValidationError as e:
+        return f"ŞEMA HATASI (spec'i düzelt): {_fmt_validation_error(e)}"
+    except Exception as e:
+        return f"ŞEMA HATASI: girdi geçerli JSON ChartSpec olmalı — {e}"
+    if not REGISTRY.has(spec.df_id):
+        return (f"HATA: df_id '{spec.df_id}' yok. Önce load_stock_data/run_sql çalıştır. "
+                f"Yüklü tablolar: {REGISTRY.table_names()}")
+    try:
+        ref = build_artifact(spec, REGISTRY.get(spec.df_id), spec.df_id, CHARTS_DIR)
+    except SpecError as e:
+        return f"SEMANTİK HATA (spec'i düzelt): {e}"
+    return _format_artifact(ref)
+
+
+@tool(
+    "revise_chart",
+    "Mevcut bir grafiği SQL'i yeniden çalıştırmadan revize eder: spec'in alanlarını "
+    "değiştirip yeniden render eder. Girdi: JSON {\"artifact_id\": \"...\", "
+    "\"mutation\": { değişecek ChartSpec alanları }}. Ör: mutation={\"chart_type\":"
+    "\"bar\"} ya da {\"y_scale\":\"log\"}. Dönüş: yeni artifact_id + HTML yolu + "
+    "assumptions + warnings. Sıfırdan grafik için render_chart kullan.",
+)
+def revise_chart(payload):
+    import json as _json
+
+    from pydantic import ValidationError
+
+    from .viz import REGISTRY, SpecError, revise_artifact
+
+    try:
+        data = _json.loads(payload)
+        artifact_id = data["artifact_id"]
+        mutation = data.get("mutation") or {}
+    except Exception as e:
+        return ('HATA: girdi {"artifact_id":"...","mutation":{...}} biçiminde JSON '
+                f'olmalı — {e}')
+    try:
+        ref = revise_artifact(artifact_id, mutation, CHARTS_DIR, REGISTRY.get)
+    except KeyError as e:
+        return f"HATA: {e}"
+    except ValidationError as e:
+        return f"ŞEMA HATASI (mutation'ı düzelt): {_fmt_validation_error(e)}"
+    except SpecError as e:
+        return f"SEMANTİK HATA (mutation'ı düzelt): {e}"
+    return _format_artifact(ref)
+
+
+@tool(
+    "run_stats",
+    "ÇIKARIMSAL istatistik (scipy.stats) — SQL'in yapamadığı p-değeri, hipotez ve "
+    "normallik testleri, korelasyon ANLAMLILIĞI, p-değerli regresyon. Betimsel "
+    "istatistik (ortalama, stddev, korelasyon KATSAYISI, çeyreklik) için run_sql "
+    "yeterlidir; bunun için run_stats KULLANMA. Girdi: JSON, kolonu olan bir df_id "
+    "üzerinde çalışır: {\"df_id\":\"q5\",\"test\":\"pearson\",\"x\":\"volume\",\"y\":\"close\"}. "
+    "test seçenekleri: pearson|spearman (x,y korelasyon katsayısı + p-değeri), "
+    "linregress (y~x, eğim + p-değeri + R²), ttest_ind (x,y iki örneklem ortalaması), "
+    "ttest_1samp (x, popmean'e karşı), normality (x normal dağılımlı mı), "
+    "describe (x için mean/std/skew/kurtosis/çeyreklikler). Dönüş: istatistik + "
+    "p-değeri + kısa yorum. df_id ve kolonlar load_stock_data/run_sql çıktısından gelir.",
+)
+def run_stats(payload):
+    import json as _json
+
+    from .viz import REGISTRY
+    from .viz import run_stats as _run_stats
+
+    try:
+        spec = _json.loads(payload) if isinstance(payload, str) else payload
+        if not isinstance(spec, dict):
+            raise ValueError("JSON nesnesi bekleniyor")
+    except Exception as e:
         return ('HATA: girdi JSON olmalı, ör. '
-                '{"kind":"bar","x":["2019","2020"],"y":[10,12],"title":"Gelir"}')
-    if not isinstance(data, dict):
-        return "HATA: JSON bir nesne (dict) olmalı."
-
-    # x/y doğrudan ya da 'data' altında iç içe olabilir.
-    inner = data.get("data") if isinstance(data.get("data"), dict) else data
-    x = inner.get("x") or inner.get("labels") or inner.get("categories")
-    y = inner.get("y") or inner.get("values")
-    if not isinstance(y, list) or not y:
-        return "HATA: 'y' (sayısal değerler listesi) gerekli."
-    if not isinstance(x, list) or not x:
-        x = [str(i + 1) for i in range(len(y))]
+                '{"df_id":"q5","test":"pearson","x":"volume","y":"close"} — ' + str(e))
+    df_id = spec.get("df_id")
+    if not REGISTRY.has(df_id or ""):
+        return (f"HATA: df_id '{df_id}' yok. Önce load_stock_data/run_sql çalıştır. "
+                f"Yüklü tablolar: {REGISTRY.table_names()}")
     try:
-        yv = [float(v) for v in y]
-    except Exception:
-        return "HATA: 'y' değerleri sayısal olmalı."
-    xl = [str(v) for v in x]
-    # x ve y farklı uzunlukta gelirse (model bazen uyumsuz veriyor) ortak öne göre
-    # kırp — matplotlib 'x and y must have same first dimension' hatasını önler.
-    if len(xl) != len(yv):
-        m = min(len(xl), len(yv))
-        if m == 0:
-            return "HATA: x veya y boş."
-        xl, yv = xl[:m], yv[:m]
+        return _run_stats(REGISTRY.get(df_id), spec)
+    except Exception as e:
+        return f"HATA: {e}"
 
-    # Grafik türü: açık 'kind' ya da instruction/title'dan çıkar.
-    kind = (data.get("kind") or data.get("type") or "").lower()
-    hint = f"{data.get('instruction', '')} {data.get('title', '')}".lower()
-    if kind not in ("bar", "line", "pie"):
-        # Açık tür kelimeleri önce (ör. "bar chart ... trend" → bar, line değil).
-        if "pie" in hint or "pasta" in hint:
-            kind = "pie"
-        elif "bar" in hint or "çubuk" in hint or "sütun" in hint:
-            kind = "bar"
-        elif "line" in hint or "çizgi" in hint:
-            kind = "line"
-        elif "trend" in hint:      # zayıf ipucu: yalnızca açık tür yoksa
-            kind = "line"
-        else:
-            kind = "bar"
-    title = str(data.get("title") or data.get("instruction") or "Grafik")[:100]
 
-    os.makedirs(CHARTS_DIR, exist_ok=True)
-    path = os.path.join(CHARTS_DIR, f"viz_{kind}_{uuid.uuid4().hex[:6]}.png")
-    fig, ax = plt.subplots(figsize=(9, 4.5))
-    try:
-        if kind == "pie":
-            ax.pie(yv, labels=xl, autopct="%1.1f%%")
-        elif kind == "line":
-            ax.plot(xl, yv, marker="o")
-            ax.grid(True, alpha=0.3)
-        else:
-            ax.bar(xl, yv)
-        ax.set_title(title)
-        fig.autofmt_xdate()
-        fig.tight_layout()
-        fig.savefig(path, dpi=100)
-    finally:
-        plt.close(fig)
-    return f"Grafik kaydedildi ({kind}, {len(yv)} nokta): {path}"
+def _format_artifact(ref):
+    """ArtifactRef'i araç gözlemine çevir — HTML İÇERİĞİ DEĞİL, sadece kimlik/özet."""
+    lines = [
+        f"Grafik üretildi · artifact_id={ref.artifact_id} · backend={ref.backend}",
+        f"HTML: {ref.html_path}",
+        "Varsayımlar: " + ("; ".join(ref.recipe["assumptions"]) or "yok"),
+    ]
+    if ref.warnings:
+        lines.append("Uyarılar: " + "; ".join(ref.warnings))
+    return "\n".join(lines)
 
 
 def render_tool_descriptions():
@@ -604,6 +674,9 @@ def get_tools(names=None):
 
     names verilirse yalnızca o araçlar döndürülür (varsayılan: tümü).
     """
+    import json as _json
+    from typing import Union
+
     from langchain_core.tools import StructuredTool
 
     selected = list(TOOLS) if names is None else [n for n in names if n in TOOLS]
@@ -612,8 +685,15 @@ def get_tools(names=None):
         info = TOOLS[name]
 
         def _make(fn):
-            # tek argüman: modelin dolduracağı serbest metin girdisi.
-            def _call(tool_input: str) -> str:
+            # Tek argüman: modelin dolduracağı serbest metin girdisi. Ancak native
+            # function-calling'de model bu girdiyi bazen JSON OBJESİ (dict) olarak
+            # gönderir — özellikle render_chart'ın ChartSpec'i. Girdiyi hem str hem
+            # dict kabul edip dict'i string'e çeviririz; böylece araç fonksiyonu
+            # (tek-string sözleşmesi) değişmeden çalışır ve model "Input should be a
+            # valid string" hatasıyla bir turu boşa harcamaz.
+            def _call(tool_input: Union[str, dict]) -> str:
+                if isinstance(tool_input, dict):
+                    tool_input = _json.dumps(tool_input, ensure_ascii=False)
                 return fn(tool_input)
             return _call
 
